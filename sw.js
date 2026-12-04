@@ -1,5 +1,5 @@
 // RO MUSIC v5 — cache app shell only. All other requests pass through untouched.
-const VERSION = 'romusic-v5';
+const VERSION = 'romusic-v6';
 const BASE = self.registration.scope;
 const INDEX = new URL('index.html', BASE).href;
 const HOME = BASE;
