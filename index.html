@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#070b1f"><title>RO MUSIC</title>
+<link rel="preconnect" href="https://youtubei.googleapis.com" crossorigin><link rel="dns-prefetch" href="https://i.ytimg.com"><meta name="theme-color" content="#070b1f"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="RO MUSIC"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><title>RO MUSIC</title>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 :root{--g1:rgba(255,255,255,.17);--g2:rgba(255,255,255,.05);--bd:rgba(255,255,255,.22);--mu:rgba(255,255,255,.62);--ease:cubic-bezier(.32,.72,0,1);--grad:linear-gradient(135deg,#a78bfa,#ec4899)}
@@ -452,37 +452,65 @@ let INV=['https://inv.nadeko.net','https://yewtu.be','https://invidious.nerdvpn.
 const tmo=(u,ms=8000)=>{const c=new AbortController();setTimeout(()=>c.abort(),ms);return fetch(u,{signal:c.signal}).then(r=>{if(!r.ok)throw 0;return r.json()})};
 const clean=s=>String(s||'').replace(/ - Topic$/,'');
 function reg2(a){a.forEach(s=>{ext[s.id]=s;extSave[s.id]=s});st.set('ro_ext',Object.fromEntries(Object.entries(extSave).slice(-300)));return a}
-let instP=null;
+let instP=null,instT=0;
 function loadInst(){return instP||(instP=Promise.all([
   tmo('https://piped-instances.kavin.rocks/',5000).then(l=>l.filter(x=>x.api_url).map(x=>x.api_url.replace(/\/$/,''))).catch(()=>[]),
   tmo('https://api.invidious.io/instances.json?sort_by=health',5000).then(l=>l.filter(x=>x[1]&&x[1].api&&x[1].cors&&x[1].uri).map(x=>x[1].uri.replace(/\/$/,''))).catch(()=>[])
-]).then(([p,i])=>{PIPED=[...new Set([...PIPED,...p.slice(0,8)])];INV=[...new Set([...INV,...i.slice(0,8)])]}))}
+]).then(([p,i])=>{PIPED=[...new Set([...PIPED,...p.slice(0,8)])];INV=[...new Set([...INV,...i.slice(0,8)])];instT=Date.now()}))}
 async function ytSearch(q){
-  await loadInst();const e=encodeURIComponent(q),j=[];
+  await Promise.race([loadInst(),new Promise(r=>setTimeout(r,900))]);const e=encodeURIComponent(q),j=[];
   PIPED.forEach(b=>j.push(tmo(`${b}/search?q=${e}&filter=music_songs`).then(d=>{const r=(d.items||[]).filter(i=>i.url&&i.url.includes('v=')).map(i=>({id:i.url.split('v=')[1].split('&')[0],t:i.title,a:clean(i.uploaderName),g:[]}));if(!r.length)throw 0;return r})));
   INV.forEach(b=>j.push(tmo(`${b}/api/v1/search?q=${e}&type=video`).then(d=>{const r=d.filter(i=>i.type==='video'&&i.lengthSeconds>60&&i.lengthSeconds<900).map(i=>({id:i.videoId,t:i.title,a:clean(i.author),g:[]}));if(!r.length)throw 0;return r})));
   if(apiKey)j.push(tmo(`https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&videoEmbeddable=true&maxResults=25&q=${e}&key=${encodeURIComponent(apiKey)}`).then(d=>{const x=document.createElement('textarea');const r=(d.items||[]).map(i=>{x.innerHTML=i.snippet.title;return{id:i.id.videoId,t:x.value,a:clean(i.snippet.channelTitle),g:[]}});if(!r.length)throw 0;return r}));
   return reg2((await Promise.any(j)).slice(0,25));
 }
 const strCache={},badSrc={};let prefId='';
-const markBad=id=>{const c=strCache[id];if(c&&c.k){(badSrc[id]=badSrc[id]||new Set()).add(c.k)}delete strCache[id]};
-const pipedS=(b,id)=>tmo(`${b}/streams/${id}`,7000).then(d=>{const l=(d.audioStreams||[]).filter(x=>x.url);const f=l.filter(x=>/mp4|m4a/i.test((x.mimeType||'')+(x.format||''))).sort((a,b)=>b.bitrate-a.bitrate)[0]||l[0];if(!f)throw 0;return f.url});
-const invS=(b,id)=>tmo(`${b}/api/v1/videos/${id}?local=true`,7000).then(d=>{const f=(d.adaptiveFormats||[]).filter(x=>(x.type||'').startsWith('audio/mp4')&&x.url).sort((a,b)=>b.bitrate-a.bitrate)[0];if(!f)throw 0;return f.url[0]==='/'?b+f.url:f.url});
-const itube=id=>{const c=new AbortController();setTimeout(()=>c.abort(),10000);return fetch('https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false',{method:'POST',signal:c.signal,headers:{'Content-Type':'text/plain'},body:JSON.stringify({context:{client:{clientName:'ANDROID_VR',clientVersion:'1.60.19',deviceMake:'Oculus',deviceModel:'Quest 3',osName:'Android',osVersion:'12',androidSdkVersion:32,hl:'en',gl:'ID'}},videoId:id,contentCheckOk:true,racyCheckOk:true})}).then(r=>r.json()).then(d=>{const f=((d.streamingData||{}).adaptiveFormats||[]).filter(x=>(x.mimeType||'').startsWith('audio/mp4')&&x.url).sort((a,b)=>b.bitrate-a.bitrate)[0];if(!f)throw 0;return f.url})};
+let itFail=0;   // berapa kali jalur langsung putus di tengah lagu; kalau sering, jalur lain diajak jalan bersamaan
+const markBad=id=>{const c=strCache[id];if(c&&c.k){(badSrc[id]=badSrc[id]||new Set()).add(c.k);if(c.k==='it')itFail++}delete strCache[id]};
+const pickA=l=>l.slice().sort((a,b)=>Math.abs((a.bitrate||0)-130000)-Math.abs((b.bitrate||0)-130000))[0]; // ~128kbps: mulai cepat, hemat kuota
+const pipedS=(b,id)=>tmo(`${b}/streams/${id}`,5000).then(d=>{const l=(d.audioStreams||[]).filter(x=>x.url);const m=l.filter(x=>/mp4|m4a/i.test((x.mimeType||'')+(x.format||'')));const f=pickA(m.length?m:l);if(!f)throw 0;return f.url});
+const invS=(b,id)=>tmo(`${b}/api/v1/videos/${id}?local=true`,5000).then(d=>{const f=pickA((d.adaptiveFormats||[]).filter(x=>(x.type||'').startsWith('audio/mp4')&&x.url));if(!f)throw 0;return f.url[0]==='/'?b+f.url:f.url});
+const itube1=id=>{const c=new AbortController();setTimeout(()=>c.abort(),5000);return fetch('https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false',{method:'POST',signal:c.signal,headers:{'Content-Type':'text/plain'},body:JSON.stringify({context:{client:{clientName:'ANDROID_VR',clientVersion:'1.60.19',deviceMake:'Oculus',deviceModel:'Quest 3',osName:'Android',osVersion:'12',androidSdkVersion:32,hl:'en',gl:'ID'}},videoId:id,contentCheckOk:true,racyCheckOk:true})}).then(r=>r.json()).then(d=>{const f=pickA(((d.streamingData||{}).adaptiveFormats||[]).filter(x=>(x.mimeType||'').startsWith('audio/mp4')&&x.url));if(!f)throw 0;return f.url})};
+const itube=id=>itube1(id).catch(()=>itube1(id));   // coba 2x: gagal sesaat jangan langsung dianggap rusak
 const COB=['https://cobalt-api.meowing.de','https://cobalt-backend.canine.tools','https://capi.3kh0.net'];
 const cobS=(b,id)=>{const c=new AbortController();setTimeout(()=>c.abort(),12000);return fetch(b+'/',{method:'POST',signal:c.signal,headers:{'Accept':'application/json','Content-Type':'application/json'},body:JSON.stringify({url:'https://www.youtube.com/watch?v='+id,downloadMode:'audio',audioFormat:'mp3'})}).then(r=>r.json()).then(d=>{if(!d.url)throw 0;return d.url})};
+// Pencarian sumber audio BERTINGKAT: jalur langsung YouTube dicoba duluan (paling cepat, tanpa perantara),
+// server Piped/Invidious baru ikut kalau belum ada hasil dalam 1,5 dtk, Cobalt menyusul. Jalur yang gagal langsung diganti tingkat berikutnya.
+const inflight={};
 function getStream(id,force){
   const c=strCache[id];if(c&&!force&&Date.now()-c.t<18e5)return Promise.resolve(c.u);
-  if(force)instP=null;
-  const tried=new Set();
+  if(inflight[id]&&!force)return inflight[id];   // prefetch & putar sekarang berbagi 1 permintaan, tidak dobel
+  if(force&&Date.now()-instT>3e5)instP=null;
+  const p=resolveStream(id);inflight[id]=p;
+  const cl=()=>{if(inflight[id]===p)delete inflight[id]};p.then(cl,cl);return p;
+}
+function resolveStream(id){
   return new Promise((res,rej)=>{
-    let n=0,done=false,loaded=false;
-    const fin=()=>{if(!done&&loaded&&n===0)rej(new Error('nostream'))};
-    const bad=badSrc[id];const add=(k,p)=>{if(tried.has(k)||(bad&&bad.has(k)))return;tried.add(k);n++;p().then(u=>{if(!done){done=true;strCache[id]={u,t:Date.now(),k};res(u)}}).catch(()=>{}).then(()=>{n--;fin()})};
-    const launch=()=>{PIPED.forEach(b=>add('p'+b,()=>pipedS(b,id)));INV.forEach(b=>add('i'+b,()=>invS(b,id)));add('it',()=>itube(id));COB.forEach(b=>add('c'+b,()=>new Promise(r=>setTimeout(r,bad&&bad.size?0:2500)).then(()=>{if(done)throw 0;return cobS(b,id)})))};
-    launch();
-    loadInst().then(launch,()=>{}).then(()=>{loaded=true;fin()});
+    const bad=badSrc[id],tried=new Set();
+    let done=false,loaded=false,live=0,nextT=0,tm=0;
+    const px=()=>[...PIPED.map(b=>['p'+b,()=>pipedS(b,id)]),...INV.map(b=>['i'+b,()=>invS(b,id)])],itk=['it',()=>itube(id)];
+    const tiers=()=>itFail>=2?[[itk,...px()],[],COB.map(b=>['c'+b,()=>cobS(b,id)])]:[[itk],px(),COB.map(b=>['c'+b,()=>cobS(b,id)])];
+    const check=()=>{if(done||live)return;if(nextT<3)adv();else if(loaded)rej(new Error('nostream'))};
+    const launch=i=>tiers()[i].forEach(([k,f])=>{
+      if(done||tried.has(k)||(bad&&bad.has(k)))return;
+      tried.add(k);live++;
+      f().then(u=>{if(!done){done=true;clearTimeout(tm);strCache[id]={u,t:Date.now(),k};res(u)}}).catch(()=>{}).then(()=>{live--;check()});
+    });
+    const adv=()=>{clearTimeout(tm);if(done||nextT>2)return;const i=nextT++;launch(i);if(done)return;if(!live&&nextT<3){adv();return}if(nextT<3)tm=setTimeout(adv,i===0?600:1500)};
+    adv();
+    loadInst().then(()=>{if(!done&&nextT>=2)launch(itFail>=2?0:1)}).catch(()=>{}).then(()=>{loaded=true;check()});
   });
+}
+// Siapkan lagu berikutnya (ikut urutan acak) supaya pindah lagu langsung jalan
+let nxtI=-1,nxtFor=-2;
+function pickNext(){
+  if(queue.length<2)return qi;
+  if(shuffle){if(nxtFor!==qi||nxtI<0||nxtI>=queue.length||nxtI===qi){let n;do{n=Math.random()*queue.length|0}while(n===qi);nxtI=n;nxtFor=qi}return nxtI}
+  return qi+1<queue.length?qi+1:0;
+}
+function prefetchNext(){
+  if(queue.length<2)return;const nx=queue[pickNext()];
+  if(nx&&nx!==queue[qi]&&!strCache[nx]&&!inflight[nx]&&!(typeof dlMeta!=='undefined'&&dlMeta[nx]))getStream(nx).catch(()=>{});
 }
 // ===== State =====
 const lists={};const reg=(n,a)=>{lists[n]=a.map(s=>s.id);return n};
@@ -540,15 +568,16 @@ async function playAudio(id,t,pos){
   eng='a';resume=pos||0;let force=false;loopT=t;
   try{
     for(let n=0;n<4;n++){
-      try{const u=await getStream(id,force);if(t!==tk)return;A.src=u;await Promise.race([A.play(),new Promise((_,j)=>setTimeout(()=>j(new Error('timeout')),n===0?6000:n<3?7000:15000))]);return}
+      try{const u=await getStream(id,force);if(t!==tk)return;A.src=u;await Promise.race([A.play(),new Promise((_,j)=>setTimeout(()=>j(new Error('timeout')),n===0?5000:n<3?7000:15000))]);return}
       catch(e){if(t!==tk)return;if(e&&e.name==='NotAllowedError'){loading=false;paint();toast('Ketuk tombol putar untuk memulai lagu');return}markBad(id);if(n===2)delete badSrc[id];force=true}
     }
   }finally{if(loopT===t)loopT=0}
   afail(t);
 }
 A.addEventListener('loadedmetadata',()=>{if(resume){try{A.currentTime=resume}catch(e){}resume=0}});
-A.addEventListener('playing',()=>{loading=false;clearTimeout(stallT);errCount=0;paint();if(queue.length>1){const nx=queue[qi+1<queue.length?qi+1:0];if(nx&&!strCache[nx])getStream(nx).catch(()=>{})}});
+A.addEventListener('playing',()=>{loading=false;clearTimeout(stallT);errCount=0;paint();prefetchNext()});
 A.addEventListener('pause',paint);
+A.addEventListener('timeupdate',()=>{if(itFail&&A.currentTime>20){const c=strCache[queue[qi]];if(c&&c.k==='it')itFail=0}});
 function stallOn(){
   if(eng!=='a'||isSil()||A.paused||A.ended)return;
   loading=true;paint();clearTimeout(stallT);
@@ -565,7 +594,8 @@ A.addEventListener('timeupdate',()=>{if(loading&&!A.paused&&A.readyState>=3&&eng
 const isSil=()=>A.src.indexOf('data:audio/wav')===0;
 let offBusy=0;
 A.addEventListener('ended',()=>{if(eng!=='a'||isSil())return;if(repeat===2){A.currentTime=0;A.play()}else step(1,true)});
-A.addEventListener('error',()=>{if(offBusy||loopT===tk)return;if(eng==='a'&&A.src&&!isSil())afail(tk)});
+let errRT=0;
+A.addEventListener('error',()=>{if(offBusy||loopT===tk)return;if(eng==='a'&&A.src&&!isSil()){const t=tk,id=queue[qi];if(errRT!==t&&id&&!KV.want&&!/^(blob|data):/.test(A.src)){errRT=t;const p=A.currentTime||0;markBad(id);loading=true;paint();playAudio(id,t,p);return}afail(tk)}});
 function start(auto){
   const id=queue[qi],s=byId(id);if(!s)return;
   const t=++tk;loading=true;lastAuto=!!auto;if(!auto)errCount=0;A.muted=false;warmId='';userPaused=false;loadLyr(id);
@@ -584,7 +614,7 @@ function start(auto){
 function playList(n,id){let q=(lists[n]||[]).slice(),i=q.indexOf(id);if(i<0){q=[id];i=0}queue=q;qi=i;start(false)}
 function step(d,auto){
   if(!queue.length)return;
-  if(shuffle&&queue.length>1){let n;do{n=Math.random()*queue.length|0}while(n===qi);qi=n}
+  if(shuffle&&queue.length>1){qi=d>0?pickNext():(()=>{let n;do{n=Math.random()*queue.length|0}while(n===qi);return n})()}
   else{let n=qi+d;if(n>=queue.length){if(repeat||!auto)n=0;else{A.pause();paint();return}}if(n<0)n=queue.length-1;qi=n}
   start(!!auto);
 }
@@ -802,6 +832,17 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('input',e=>{if(e.target.id==='qs'){qsq=e.target.value.trim();clearTimeout(qdeb);qdeb=setTimeout(()=>qsearch(qsq),450);return}
   if(e.target.id==='si'){sq=e.target.value.trim();sres=[];sfail=false;sbody();clearTimeout(deb);deb=setTimeout(()=>remote(sq),450)}});
+let pfT=0;
+function pfVisible(){
+  if(typeof isOff==='function'&&isOff())return;
+  const h=innerHeight,seen=new Set();let n=0;
+  document.querySelectorAll('.view.on [data-play]').forEach(el=>{
+    if(n>=4)return;const id=el.dataset.play,r=el.getBoundingClientRect();
+    if(!id||seen.has(id)||r.bottom<0||r.top>h)return;seen.add(id);
+    if(!strCache[id]&&!inflight[id]){n++;setTimeout(()=>getStream(id).catch(()=>{}),n*250)}
+  });
+}
+new MutationObserver(()=>{clearTimeout(pfT);pfT=setTimeout(pfVisible,700)}).observe(document.getElementById('app'),{childList:true,subtree:true});
 document.addEventListener('pointerdown',e=>{const el=e.target.closest&&e.target.closest('[data-play],[data-qplay]');if(!el)return;const id=el.dataset.play||queue[+el.dataset.qplay];if(id&&!strCache[id])getStream(id).catch(()=>{})},{passive:true});
 $('#mplay').onclick=e=>{e.stopPropagation();toggle()};$('#mnext').onclick=e=>{e.stopPropagation();step(1)};
 $('#mlike').onclick=e=>{e.stopPropagation();queue[qi]&&like(queue[qi])};$('#nlike').onclick=()=>queue[qi]&&like(queue[qi]);
@@ -1885,5 +1926,6 @@ $('#kvo').onclick=()=>{
   KV.i=(KV.i+1)%KV.list.length;kvPlayCur();toast('Karaoke versi '+(KV.i+1)+' dari '+KV.list.length);
 };
 
-initYT();home();search();setTimeout(()=>$('#pop').classList.add('on'),350);
+home();search();setTimeout(initYT,15000);
+if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol))addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));setTimeout(()=>$('#pop').classList.add('on'),350);
 </script></body></html>
