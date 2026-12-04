@@ -1847,7 +1847,7 @@ function kvEnsure(){
     if(KV.p||!(window.YT&&YT.Player))return false;
     KV.p=new YT.Player('kyt',{width:'100%',height:'100%',playerVars:{playsinline:1,controls:0,disablekb:1,fs:0,rel:0,modestbranding:1,iv_load_policy:3,origin:location.origin},events:{
       onReady:()=>{KV.ready=true;try{KV.p.setVolume(+$('#vol').value)}catch(e){}if(KV.want&&KV.list.length)kvPlayCur()},
-      onStateChange:e=>{if(!KV.want)return;KV.st=e.data;
+      onStateChange:e=>{if(!KV.want){if(e.data===1||e.data===3)kvKill();return}KV.st=e.data;
         clearTimeout(KV.ct);
         if(e.data===1){KV.ct=setTimeout(()=>{if(KV.want&&KV.st===1)kvCover(false)},3600);if(KV.mu){KV.mu=0;setTimeout(()=>{try{KV.p.unMute();KV.p.setVolume(+$('#vol').value)}catch(x){}},400)}}else if(e.data!==3)kvCover(true,null,e.data===2);if(e.data===0){if(repeat===2){try{KV.p.seekTo(0,true);KV.p.playVideo()}catch(x){}}else step(1,true)}paint()},
       onError:()=>{if(KV.want)kvNext()}}});
@@ -1855,13 +1855,15 @@ function kvEnsure(){
   };
   if(!mk()){const t=setInterval(()=>{if(mk())clearInterval(t)},400)}
 }
+function kvKill(){const p=KV.p;if(!p)return;try{p.stopVideo()}catch(e){}try{p.pauseVideo()}catch(e){}try{p.mute()}catch(e){}}
 function kvPlayCur(){
+  if(!KV.want)return;
   const c=KV.list[KV.i];if(!c)return;
   if(!ytOK){kvInfo('Video karaoke hanya bisa diputar lewat alamat https atau localhost (lihat tab Info). Ketuk "Cari sumber lain" untuk mencoba versi lain.');return}
   kvEnsure();if(!KV.ready){kvInfo('Menyiapkan pemutar video...');return}
   KV.on=true;KV.st=-1;KV.up=0;KV.mu=0;const tok=++KV.kt;
   kvCover(true,c.id);
-  try{KV.p.loadVideoById(c.id);KV.p.setVolume(+$('#vol').value)}catch(e){}
+  try{KV.p.unMute();KV.p.loadVideoById(c.id);KV.p.setVolume(+$('#vol').value)}catch(e){}
   // langsung putar: kalau belum jalan, dorong play; kalau browser menahan, mulai bisu lalu suara dinyalakan
   const chk=(ms,fn)=>setTimeout(()=>{if(KV.kt===tok&&KV.want&&!KV.up&&KV.st!==1&&KV.st!==3)try{fn()}catch(e){}},ms);
   chk(600,()=>KV.p.playVideo());
@@ -1900,12 +1902,13 @@ function resumeAudio(t,d){
 }
 function kvMode(on){
   if(on){
-    KV.want=true;KV.dirty=0;
-    try{A.pause()}catch(e){}
+    KV.want=true;KV.dirty=0;tk++;loading=false;   // tk++ membatalkan pemuatan lagu musik yang masih berjalan
+    try{A.pause()}catch(e){}try{if(ytReady)yt.pauseVideo()}catch(e){}
     kvEnsure();kvLoad(queue[qi]);
   }else{
-    KV.want=false;KV.on=false;
-    let t=0,d=0;try{if(KV.p&&KV.ready){t=KV.p.getCurrentTime()||0;d=KV.p.getDuration()||0;KV.p.stopVideo()}}catch(e){}
+    KV.want=false;KV.on=false;KV.kt++;
+    let t=0,d=0;try{if(KV.p&&KV.ready){t=KV.p.getCurrentTime()||0;d=KV.p.getDuration()||0}}catch(e){}
+    kvKill();[300,1000,2500].forEach(ms=>setTimeout(()=>{if(!KV.want)kvKill()},ms));   // YouTube kadang mengabaikan stop saat video masih memuat
     if(KV.dirty&&queue[qi]){KV.dirty=0;start(false)}   // lagu berganti selama karaoke: muat lagu yang sekarang
     else if(queue[qi]){
       resumeAudio(t,d);
@@ -1914,6 +1917,7 @@ function kvMode(on){
   }
 }
 // Jam putar = video karaoke (dipakai bar durasi, progres mini player)
+A.addEventListener('play',()=>{if(KV.want&&!isSil())try{A.pause()}catch(e){}});   // saat Karaoke aktif, audio musik tidak boleh jalan
 KIPOS=()=>{
   if(!KV.want||!KV.on||!KV.p||!KV.ready)return null;
   try{return[KV.p.getCurrentTime()||0,KV.p.getDuration()||0]}catch(e){return null}
@@ -1926,6 +1930,25 @@ $('#kvo').onclick=()=>{
   KV.i=(KV.i+1)%KV.list.length;kvPlayCur();toast('Karaoke versi '+(KV.i+1)+' dari '+KV.list.length);
 };
 
-home();search();setTimeout(initYT,15000);
+let autoOff=false;
+function offBanner(on,msg){
+  let b=$('#offbn');
+  if(!b){b=document.createElement('div');b.id='offbn';b.setAttribute('role','status');b.style.cssText='position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 10px);transform:translate(-50%,-160%);z-index:99999;background:#2b1020;color:#ffd9e1;border:1px solid #ff5d7c;border-radius:999px;padding:9px 16px;font:600 13px "Space Grotesk",system-ui,sans-serif;transition:transform .35s;max-width:92vw;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.5)';document.body.appendChild(b)}
+  if(msg)b.textContent=msg;b.style.transform=on?'translate(-50%,0)':'translate(-50%,-160%)';
+}
+function goOffline(first){
+  if(!OFFMODE){OFFMODE=true;autoOff=true}
+  offBanner(true,'Anda sedang offline · mode offline aktif');
+  if(first){try{show('off')}catch(e){}}
+  try{offView()}catch(e){}
+}
+function goOnline(){
+  offBanner(true,'Kembali online');setTimeout(()=>{if(navigator.onLine)offBanner(false)},2200);
+  if(autoOff){OFFMODE=false;autoOff=false}
+  try{if(offOn())offView()}catch(e){}
+}
+addEventListener('offline',()=>goOffline(true));addEventListener('online',goOnline);
+if(!navigator.onLine){setTimeout(()=>goOffline(true),300)}
+try{home()}catch(e){}try{search()}catch(e){}setTimeout(initYT,15000);
 if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol))addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));setTimeout(()=>$('#pop').classList.add('on'),350);
 </script></body></html>
