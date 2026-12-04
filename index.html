@@ -464,21 +464,28 @@ async function ytSearch(q){
   if(apiKey)j.push(tmo(`https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&videoEmbeddable=true&maxResults=25&q=${e}&key=${encodeURIComponent(apiKey)}`).then(d=>{const x=document.createElement('textarea');const r=(d.items||[]).map(i=>{x.innerHTML=i.snippet.title;return{id:i.id.videoId,t:x.value,a:clean(i.snippet.channelTitle),g:[]}});if(!r.length)throw 0;return r}));
   return reg2((await Promise.any(j)).slice(0,25));
 }
+const STREAM_TTL=27e5;   // link audio dipakai ulang 45 menit
 const strCache={},badSrc={};let prefId='';
 let itFail=0;   // berapa kali jalur langsung putus di tengah lagu; kalau sering, jalur lain diajak jalan bersamaan
 const markBad=id=>{const c=strCache[id];if(c&&c.k){(badSrc[id]=badSrc[id]||new Set()).add(c.k);if(c.k==='it')itFail++}delete strCache[id]};
 const pickA=l=>l.slice().sort((a,b)=>Math.abs((a.bitrate||0)-130000)-Math.abs((b.bitrate||0)-130000))[0]; // ~128kbps: mulai cepat, hemat kuota
 const pipedS=(b,id)=>tmo(`${b}/streams/${id}`,5000).then(d=>{const l=(d.audioStreams||[]).filter(x=>x.url);const m=l.filter(x=>/mp4|m4a/i.test((x.mimeType||'')+(x.format||'')));const f=pickA(m.length?m:l);if(!f)throw 0;return f.url});
 const invS=(b,id)=>tmo(`${b}/api/v1/videos/${id}?local=true`,5000).then(d=>{const f=pickA((d.adaptiveFormats||[]).filter(x=>(x.type||'').startsWith('audio/mp4')&&x.url));if(!f)throw 0;return f.url[0]==='/'?b+f.url:f.url});
-const itube1=id=>{const c=new AbortController();setTimeout(()=>c.abort(),5000);return fetch('https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false',{method:'POST',signal:c.signal,headers:{'Content-Type':'text/plain'},body:JSON.stringify({context:{client:{clientName:'ANDROID_VR',clientVersion:'1.60.19',deviceMake:'Oculus',deviceModel:'Quest 3',osName:'Android',osVersion:'12',androidSdkVersion:32,hl:'en',gl:'ID'}},videoId:id,contentCheckOk:true,racyCheckOk:true})}).then(r=>r.json()).then(d=>{const f=pickA(((d.streamingData||{}).adaptiveFormats||[]).filter(x=>(x.mimeType||'').startsWith('audio/mp4')&&x.url));if(!f)throw 0;return f.url})};
-const itube=id=>itube1(id).catch(()=>itube1(id));   // coba 2x: gagal sesaat jangan langsung dianggap rusak
+const ITC=[
+  {clientName:'ANDROID_VR',clientVersion:'1.65.10',deviceMake:'Oculus',deviceModel:'Quest 3',osName:'Android',osVersion:'12L',androidSdkVersion:32,hl:'en',gl:'ID'},
+  {clientName:'ANDROID_VR',clientVersion:'1.60.19',deviceMake:'Oculus',deviceModel:'Quest 3',osName:'Android',osVersion:'12',androidSdkVersion:32,hl:'en',gl:'ID'},
+  {clientName:'IOS',clientVersion:'20.10.4',deviceMake:'Apple',deviceModel:'iPhone16,2',osName:'iPhone',osVersion:'18.3.2.22D82',hl:'en',gl:'ID'}
+];
+const itube1=(id,cl)=>{const c=new AbortController();const t=setTimeout(()=>c.abort(),6000);return fetch('https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false',{method:'POST',signal:c.signal,headers:{'Content-Type':'text/plain'},body:JSON.stringify({context:{client:cl},videoId:id,contentCheckOk:true,racyCheckOk:true})}).then(r=>r.json()).then(d=>{const f=pickA(((d.streamingData||{}).adaptiveFormats||[]).filter(x=>(x.mimeType||'').startsWith('audio/mp4')&&x.url));if(!f)throw 0;return f.url}).finally(()=>clearTimeout(t))};
+// semua client dicoba bersamaan, yang pertama berhasil dipakai (lebih tahan kalau satu client diblokir YouTube)
+const itube=id=>Promise.any(ITC.map(cl=>itube1(id,cl)));
 const COB=['https://cobalt-api.meowing.de','https://cobalt-backend.canine.tools','https://capi.3kh0.net'];
 const cobS=(b,id)=>{const c=new AbortController();setTimeout(()=>c.abort(),12000);return fetch(b+'/',{method:'POST',signal:c.signal,headers:{'Accept':'application/json','Content-Type':'application/json'},body:JSON.stringify({url:'https://www.youtube.com/watch?v='+id,downloadMode:'audio',audioFormat:'mp3'})}).then(r=>r.json()).then(d=>{if(!d.url)throw 0;return d.url})};
 // Pencarian sumber audio BERTINGKAT: jalur langsung YouTube dicoba duluan (paling cepat, tanpa perantara),
 // server Piped/Invidious baru ikut kalau belum ada hasil dalam 1,5 dtk, Cobalt menyusul. Jalur yang gagal langsung diganti tingkat berikutnya.
 const inflight={};
 function getStream(id,force){
-  const c=strCache[id];if(c&&!force&&Date.now()-c.t<18e5)return Promise.resolve(c.u);
+  const c=strCache[id];if(c&&!force&&Date.now()-c.t<STREAM_TTL)return Promise.resolve(c.u);
   if(inflight[id]&&!force)return inflight[id];   // prefetch & putar sekarang berbagi 1 permintaan, tidak dobel
   if(force&&Date.now()-instT>3e5)instP=null;
   const p=resolveStream(id);inflight[id]=p;
@@ -508,9 +515,39 @@ function pickNext(){
   if(shuffle){if(nxtFor!==qi||nxtI<0||nxtI>=queue.length||nxtI===qi){let n;do{n=Math.random()*queue.length|0}while(n===qi);nxtI=n;nxtFor=qi}return nxtI}
   return qi+1<queue.length?qi+1:0;
 }
+// ===== Penyiapan link (prefetch) =====
+// Link audio disiapkan SEBELUM lagu ditekan: lagu berikutnya di antrean, semua lagu yang tampak/dekat di layar,
+// dan lagu yang baru disentuh. Hasilnya tersimpan di strCache, jadi saat diputar tinggal A.src=link tanpa menunggu pencarian.
+const pfFail={},pfQ=[];let pfActive=0;const PF_MAX=2;
+const pfOff=()=>{try{return!navigator.onLine||isOff()}catch(e){return!navigator.onLine}};
+function pfCan(id){
+  if(!id||!byId(id)||pfOff())return false;
+  const c=strCache[id];if(c&&Date.now()-c.t<STREAM_TTL)return false;
+  if(inflight[id])return false;
+  try{if(dlMeta[id])return false}catch(e){}
+  const f=pfFail[id];if(f&&Date.now()-f.t<Math.min(3e5,2e4*Math.pow(2,f.n-1)))return false;   // gagal -> jeda dulu, jangan ditembak terus
+  return true;
+}
+function pfAdd(id,front){
+  if(!pfCan(id))return;
+  const k=pfQ.indexOf(id);if(k>=0){if(!front)return;pfQ.splice(k,1)}
+  front?pfQ.unshift(id):pfQ.push(id);
+  if(pfQ.length>40)pfQ.length=40;
+  pfRun();
+}
+let pfWait=0;
+function pfRun(){
+  while(pfActive<PF_MAX&&pfQ.length){
+    if(loading&&queue[qi]){if(!pfWait)pfWait=setTimeout(()=>{pfWait=0;pfRun()},700);return}   // lagu yang sedang dimuat didahulukan
+    const id=pfQ.shift();if(!pfCan(id))continue;
+    pfActive++;
+    getStream(id).then(()=>{delete pfFail[id]},()=>{const f=pfFail[id]||{n:0};f.n=Math.min(f.n+1,5);f.t=Date.now();pfFail[id]=f}).then(()=>{pfActive--;setTimeout(pfRun,120)});
+  }
+}
 function prefetchNext(){
-  if(queue.length<2)return;const nx=queue[pickNext()];
-  if(nx&&nx!==queue[qi]&&!strCache[nx]&&!inflight[nx]&&!(typeof dlMeta!=='undefined'&&dlMeta[nx]))getStream(nx).catch(()=>{});
+  if(queue.length<2)return;
+  const nx=queue[pickNext()];if(nx&&nx!==queue[qi])pfAdd(nx,true);
+  if(!shuffle)for(let k=2;k<=3;k++){const o=queue[(qi+k)%queue.length];if(o&&o!==queue[qi])pfAdd(o)}
 }
 // ===== State =====
 const lists={};const reg=(n,a)=>{lists[n]=a.map(s=>s.id);return n};
@@ -568,7 +605,7 @@ async function playAudio(id,t,pos){
   eng='a';resume=pos||0;let force=false;loopT=t;
   try{
     for(let n=0;n<4;n++){
-      try{const u=await getStream(id,force);if(t!==tk)return;A.src=u;await Promise.race([A.play(),new Promise((_,j)=>setTimeout(()=>j(new Error('timeout')),n===0?5000:n<3?7000:15000))]);return}
+      try{const u=await getStream(id,force);if(t!==tk)return;A.src=u;await Promise.race([A.play(),new Promise((_,j)=>setTimeout(()=>j(new Error('timeout')),n===0?9000:n<3?12000:18000))]);return}
       catch(e){if(t!==tk)return;if(e&&e.name==='NotAllowedError'){loading=false;paint();toast('Ketuk tombol putar untuk memulai lagu');return}markBad(id);if(n===2)delete badSrc[id];force=true}
     }
   }finally{if(loopT===t)loopT=0}
@@ -681,9 +718,20 @@ const rowH=(s,l)=>`<div class="row lite ${queue[qi]===s.id?'cur':''}" data-play=
 const tileH=(s,l)=>`<button class="tile lite" data-play="${s.id}" data-list="${l}"><img loading="lazy" src="${th(s.id)}" alt=""><b>${esc(s.t)}</b></button>`;
 const skel=n=>'<div class="sk"></div>'.repeat(n);
 let mood='',feed=st.get('ro_feed',{}),fresh=new Set();
+const feedFail={},feedTry={};
 function loadFeed(key,q){
-  if(fresh.has(key))return;fresh.add(key);
-  ytSearch(q).then(r=>{feed[key]=r.map(s=>s.id);st.set('ro_feed',feed);home()}).catch(()=>{fresh.delete(key);if(!feed[key]){feed[key]=[];toast('Server data musik sedang sibuk, menampilkan katalog cadangan')}home()});
+  if(fresh.has(key))return;
+  if(!navigator.onLine)return;
+  const ff=feedFail[key];if(ff&&Date.now()<ff)return;   // masa tunggu setelah gagal: TIDAK boleh langsung mengulang (dulu = loop tanpa henti)
+  fresh.add(key);
+  ytSearch(q).then(r=>{feedTry[key]=0;delete feedFail[key];feed[key]=r.map(s=>s.id);st.set('ro_feed',feed);home()}).catch(()=>{
+    fresh.delete(key);
+    const n=feedTry[key]=(feedTry[key]||0)+1,wait=Math.min(12e4,15e3*Math.pow(2,n-1));
+    feedFail[key]=Date.now()+wait;
+    if(!feed[key]){feed[key]=[];toast('Server data musik sedang sibuk, menampilkan katalog cadangan')}
+    home();
+    if(n<4)setTimeout(()=>{if(mood===key&&!fresh.has(key))home()},wait+300);   // coba lagi pelan-pelan, maksimal 3x
+  });
 }
 // Baris playlist di Beranda (cover + nama), ketuk untuk membuka
 function homePl(){
@@ -834,16 +882,20 @@ document.addEventListener('input',e=>{if(e.target.id==='qs'){qsq=e.target.value.
   if(e.target.id==='si'){sq=e.target.value.trim();sres=[];sfail=false;sbody();clearTimeout(deb);deb=setTimeout(()=>remote(sq),450)}});
 let pfT=0;
 function pfVisible(){
-  if(typeof isOff==='function'&&isOff())return;
-  const h=innerHeight,seen=new Set();let n=0;
+  if(pfOff())return;
+  const hh=innerHeight,seen=new Set();let n=0;
   document.querySelectorAll('.view.on [data-play]').forEach(el=>{
-    if(n>=4)return;const id=el.dataset.play,r=el.getBoundingClientRect();
-    if(!id||seen.has(id)||r.bottom<0||r.top>h)return;seen.add(id);
-    if(!strCache[id]&&!inflight[id]){n++;setTimeout(()=>getStream(id).catch(()=>{}),n*250)}
+    const id=el.dataset.play;if(!id||seen.has(id))return;seen.add(id);
+    const r=el.getBoundingClientRect();if(r.bottom<-hh||r.top>hh*3||n>=30)return;
+    n++;pfAdd(id,r.top>=-20&&r.top<=hh);   // yang terlihat di layar didahulukan, sisanya antre pelan-pelan
   });
 }
-new MutationObserver(()=>{clearTimeout(pfT);pfT=setTimeout(pfVisible,700)}).observe(document.getElementById('app'),{childList:true,subtree:true});
-document.addEventListener('pointerdown',e=>{const el=e.target.closest&&e.target.closest('[data-play],[data-qplay]');if(!el)return;const id=el.dataset.play||queue[+el.dataset.qplay];if(id&&!strCache[id])getStream(id).catch(()=>{})},{passive:true});
+new MutationObserver(()=>{clearTimeout(pfT);pfT=setTimeout(pfVisible,500)}).observe(document.getElementById('app'),{childList:true,subtree:true});
+addEventListener('scroll',()=>{clearTimeout(pfT);pfT=setTimeout(pfVisible,350)},{passive:true,capture:true});
+addEventListener('online',()=>setTimeout(pfVisible,500));
+const pfTouch=e=>{const el=e.target.closest&&e.target.closest('[data-play],[data-qplay]');if(!el)return;const id=el.dataset.play||queue[+el.dataset.qplay];if(id&&pfCan(id))getStream(id).catch(()=>{})};
+document.addEventListener('pointerdown',pfTouch,{passive:true});
+document.addEventListener('mouseover',pfTouch,{passive:true});
 $('#mplay').onclick=e=>{e.stopPropagation();toggle()};$('#mnext').onclick=e=>{e.stopPropagation();step(1)};
 $('#mlike').onclick=e=>{e.stopPropagation();queue[qi]&&like(queue[qi])};$('#nlike').onclick=()=>queue[qi]&&like(queue[qi]);
 $('#mt').onclick=$('#mc').onclick=()=>$('#np').classList.add('on');
@@ -1527,23 +1579,32 @@ async function fetchBlob(u,d){
 // Cari sumber audio dari banyak server sekaligus; begitu satu alamat siap langsung diunduh, yang gagal diganti berikutnya
 function dlFetch(id,d){
   return new Promise((res,rej)=>{
-    const urls=[],seen=new Set(),tried=new Set();let pend=0,busy=false,fin=false,launched=false;
+    const urls=[],seen=new Set(),tried=new Set();let pend=0,busy=false,fin=false,late=false,instDone=false;
     const add=u=>{if(u&&!seen.has(u)){seen.add(u);urls.push(u)}};
-    const c=strCache[id];if(c&&Date.now()-c.t<18e5&&!/^blob:/.test(c.u))add(c.u);
+    const c=strCache[id];if(c&&Date.now()-c.t<STREAM_TTL&&!/^blob:/.test(c.u))add(c.u);
     const next=async()=>{
       if(busy||fin)return;
       if(d.cx){fin=true;rej('x');return}
       const u=urls.shift();
-      if(!u){if(launched&&pend===0){fin=true;rej('f')}return}
+      if(!u){if(late&&instDone&&pend===0){fin=true;rej('f')}return}
       busy=true;
       try{const blob=await fetchBlob(u,d);fin=true;res(blob)}
       catch(e){if(d.cx){fin=true;rej('x');return}d.p=0;d.n=0;busy=false;next()}
     };
     const run=(k,f)=>{if(tried.has(k))return;tried.add(k);pend++;f().then(add,()=>{}).then(()=>{pend--;next()})};
-    const launch=()=>{INV.slice(0,10).forEach(b=>run('i'+b,()=>invS(b,id)));PIPED.slice(0,12).forEach(b=>run('p'+b,()=>pipedS(b,id)));COB.forEach(b=>run('c'+b,()=>cobS(b,id)));run('it',()=>itube(id))};
-    launch();
-    loadInst().catch(()=>{}).then(()=>{launch();launched=true;next()});
-    next();
+    // Bertahap (dulu 25+ permintaan sekaligus yang menyumbat koneksi & membuat pemutaran lag):
+    // jalur langsung dulu, lalu beberapa server, terakhir sisanya + Cobalt hanya kalau belum ada hasil.
+    const wave=n=>{
+      if(fin)return;
+      if(n===0)run('it',()=>itube(id));
+      else if(n===1){INV.slice(0,3).forEach(b=>run('i'+b,()=>invS(b,id)));PIPED.slice(0,4).forEach(b=>run('p'+b,()=>pipedS(b,id)))}
+      else{INV.slice(0,10).forEach(b=>run('i'+b,()=>invS(b,id)));PIPED.slice(0,12).forEach(b=>run('p'+b,()=>pipedS(b,id)));COB.forEach(b=>run('c'+b,()=>cobS(b,id)));late=true}
+      next();
+    };
+    wave(0);
+    setTimeout(()=>{if(!fin&&!urls.length&&!busy)wave(1)},700);
+    setTimeout(()=>{if(!fin&&!urls.length&&!busy)wave(2);else if(!fin){late=true;next()}},2000);
+    loadInst().catch(()=>{}).then(()=>{instDone=true;if(late&&!fin)wave(2);next()});
   });
 }
 async function dlOne(id){
