@@ -479,6 +479,23 @@ const ITC=[
 const itube1=(id,cl)=>{const c=new AbortController();const t=setTimeout(()=>c.abort(),6000);return fetch('https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false',{method:'POST',signal:c.signal,headers:{'Content-Type':'text/plain'},body:JSON.stringify({context:{client:cl},videoId:id,contentCheckOk:true,racyCheckOk:true})}).then(r=>r.json()).then(d=>{const f=pickA(((d.streamingData||{}).adaptiveFormats||[]).filter(x=>(x.mimeType||'').startsWith('audio/mp4')&&x.url));if(!f)throw 0;return f.url}).finally(()=>clearTimeout(t))};
 // semua client dicoba bersamaan, yang pertama berhasil dipakai (lebih tahan kalau satu client diblokir YouTube)
 const itube=id=>Promise.any(ITC.map(cl=>itube1(id,cl)));
+// Audius: layanan musik terbuka dengan API resmi (CORS aktif, tanpa key). Dipakai hanya bila judul + artis COCOK PERSIS,
+// supaya tidak memutar cover/remix yang salah. Katalognya musisi independen, jadi tidak semua lagu ada.
+const AUD='https://api.audius.co',audNm=x=>String(x||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const audS=id=>{
+  const s=byId(id);if(!s)return Promise.reject(0);
+  const T=cleanT(s.t,s.a),ar=audNm(clean(s.a).replace(/VEVO|Official/ig,'')).split(' ')[0]||'',tw=audNm(T).split(' ').filter(w=>w.length>1);
+  if(!tw.length)return Promise.reject(0);
+  return tmo(`${AUD}/v1/tracks/search?query=${encodeURIComponent(T+' '+clean(s.a))}&app_name=ROMUSIC`,5000).then(d=>{
+    const f=(d.data||[]).find(x=>{
+      if(x.is_streamable===false||x.is_delete)return false;
+      const t=audNm(x.title),u=audNm(x.user&&(x.user.name||x.user.handle));
+      return tw.every(w=>t.includes(w))&&t.split(' ').length<=tw.length+2&&(!ar||u.includes(ar)||t.includes(ar));
+    });
+    if(!f)throw 0;
+    return `${AUD}/v1/tracks/${encodeURIComponent(f.id)}/stream?app_name=ROMUSIC`;
+  });
+};
 const COB=['https://cobalt-api.meowing.de','https://cobalt-backend.canine.tools','https://capi.3kh0.net'];
 const cobS=(b,id)=>{const c=new AbortController();setTimeout(()=>c.abort(),12000);return fetch(b+'/',{method:'POST',signal:c.signal,headers:{'Accept':'application/json','Content-Type':'application/json'},body:JSON.stringify({url:'https://www.youtube.com/watch?v='+id,downloadMode:'audio',audioFormat:'mp3'})}).then(r=>r.json()).then(d=>{if(!d.url)throw 0;return d.url})};
 // Pencarian sumber audio BERTINGKAT: jalur langsung YouTube dicoba duluan (paling cepat, tanpa perantara),
@@ -495,7 +512,7 @@ function resolveStream(id){
   return new Promise((res,rej)=>{
     const bad=badSrc[id],tried=new Set();
     let done=false,loaded=false,live=0,nextT=0,tm=0;
-    const px=()=>[...PIPED.map(b=>['p'+b,()=>pipedS(b,id)]),...INV.map(b=>['i'+b,()=>invS(b,id)])],itk=['it',()=>itube(id)];
+    const px=()=>[['aud',()=>audS(id)],...PIPED.map(b=>['p'+b,()=>pipedS(b,id)]),...INV.map(b=>['i'+b,()=>invS(b,id)])],itk=['it',()=>itube(id)];
     const tiers=()=>itFail>=2?[[itk,...px()],[],COB.map(b=>['c'+b,()=>cobS(b,id)])]:[[itk],px(),COB.map(b=>['c'+b,()=>cobS(b,id)])];
     const check=()=>{if(done||live)return;if(nextT<3)adv();else if(loaded)rej(new Error('nostream'))};
     const launch=i=>tiers()[i].forEach(([k,f])=>{
@@ -503,7 +520,7 @@ function resolveStream(id){
       tried.add(k);live++;
       f().then(u=>{if(!done){done=true;clearTimeout(tm);strCache[id]={u,t:Date.now(),k};res(u)}}).catch(()=>{}).then(()=>{live--;check()});
     });
-    const adv=()=>{clearTimeout(tm);if(done||nextT>2)return;const i=nextT++;launch(i);if(done)return;if(!live&&nextT<3){adv();return}if(nextT<3)tm=setTimeout(adv,i===0?600:1500)};
+    const adv=()=>{clearTimeout(tm);if(done||nextT>2)return;const i=nextT++;launch(i);if(done)return;if(!live&&nextT<3){adv();return}if(nextT<3)tm=setTimeout(adv,i===0?350:900)};
     adv();
     loadInst().then(()=>{if(!done&&nextT>=2)launch(itFail>=2?0:1)}).catch(()=>{}).then(()=>{loaded=true;check()});
   });
@@ -518,7 +535,7 @@ function pickNext(){
 // ===== Penyiapan link (prefetch) =====
 // Link audio disiapkan SEBELUM lagu ditekan: lagu berikutnya di antrean, semua lagu yang tampak/dekat di layar,
 // dan lagu yang baru disentuh. Hasilnya tersimpan di strCache, jadi saat diputar tinggal A.src=link tanpa menunggu pencarian.
-const pfFail={},pfQ=[];let pfActive=0;const PF_MAX=2;
+const pfFail={},pfQ=[];let pfActive=0;const PF_MAX=3;
 const pfOff=()=>{try{return!navigator.onLine||isOff()}catch(e){return!navigator.onLine}};
 function pfCan(id){
   if(!id||!byId(id)||pfOff())return false;
@@ -790,6 +807,7 @@ async function diag(){
   const p=await t(PIPED,b=>`${b}/search?q=test&filter=music_songs`),i=await t(INV,b=>`${b}/api/v1/search?q=test&type=video`);
   d.innerHTML+=`<br>Server Piped aktif: ${p}<br>Server Invidious aktif: ${i}<br>YouTube API key: ${apiKey?'terisi':'kosong'}`;
 }
+let ldSince=0,ldTm=0;
 function paint(){
   const id=queue[qi],s=id&&byId(id);$('#mini').classList.toggle('on',!!s);if(!s)return;
   const pl=playing();
@@ -797,7 +815,8 @@ function paint(){
   document.querySelectorAll('#v-queue [data-qplay]').forEach(r=>r.classList.toggle('cur',+r.dataset.qplay===qi));
   if($('#mc').getAttribute('src')!==th(id)){$('#mc').src=th(id);$('#mt b').textContent=s.t;$('#mt span').textContent=s.a;$('#ntitle').textContent=s.t;$('#nart').textContent=s.a;$('#cover').style.backgroundImage=$('#npbg').style.backgroundImage=`url(${th(id)})`;onSongChange(id)}
   $('#mini').classList.toggle('pl',pl);$('#v-queue').classList.toggle('pl',pl);if($('#v-queue').classList.contains('on')&&qmode==='list'&&qkey!==qi+'|'+queue.join(','))renderQ();
-  const ps=ic(pl||loading&&!pl&&eng==='a'&&false?'pause':(pl?'pause':'play'));$('#mplay').innerHTML=ps;$('#pp').innerHTML=ps;$('#pp').classList.toggle('ld',!!loading);$('#mplay').classList.toggle('ld',!!loading);
+  const ps=ic(pl||loading&&!pl&&eng==='a'&&false?'pause':(pl?'pause':'play'));$('#mplay').innerHTML=ps;$('#pp').innerHTML=ps;const ldOn=!!loading;   // animasi loading selalu tampil selama lagu memuat/terjeda menunggu data
+  $('#pp').classList.toggle('ld',ldOn);$('#mplay').classList.toggle('ld',ldOn);
   const lk=liked.includes(id);['#mlike','#nlike'].forEach(q=>$(q).classList.toggle('on',lk));
   $('#shuf').classList.toggle('on',shuffle);$('#rep').classList.toggle('on',repeat>0);
   const pk=repeat===2?'ulang':shuffle?'acak':'urut';$('#pm').style.setProperty('--m',{urut:0,acak:1,ulang:2}[pk]);document.querySelectorAll('#pm button').forEach(b=>b.classList.toggle('on',b.dataset.p===pk));
@@ -1598,7 +1617,7 @@ function dlFetch(id,d){
       if(fin)return;
       if(n===0)run('it',()=>itube(id));
       else if(n===1){INV.slice(0,3).forEach(b=>run('i'+b,()=>invS(b,id)));PIPED.slice(0,4).forEach(b=>run('p'+b,()=>pipedS(b,id)))}
-      else{INV.slice(0,10).forEach(b=>run('i'+b,()=>invS(b,id)));PIPED.slice(0,12).forEach(b=>run('p'+b,()=>pipedS(b,id)));COB.forEach(b=>run('c'+b,()=>cobS(b,id)));late=true}
+      else{INV.slice(0,10).forEach(b=>run('i'+b,()=>invS(b,id)));PIPED.slice(0,12).forEach(b=>run('p'+b,()=>pipedS(b,id)));COB.forEach(b=>run('c'+b,()=>cobS(b,id)));run('aud',()=>audS(id));late=true}
       next();
     };
     wave(0);
