@@ -473,7 +473,7 @@ const plogHtml=()=>PLOG.length?'<br><b>Riwayat pemutaran terakhir</b><br>'+PLOG.
 const STREAM_TTL=27e5;   // link audio dipakai ulang 45 menit
 const strCache={},badSrc={};let prefId='';
 let itFail=0;   // berapa kali jalur langsung putus di tengah lagu; kalau sering, jalur lain diajak jalan bersamaan
-const markBad=id=>{const c=strCache[id];if(c&&c.k){(badSrc[id]=badSrc[id]||new Set()).add(c.k);if(c.k==='it')itFail++}delete strCache[id]};
+const markBad=id=>{const c=strCache[id];if(c&&c.k&&Date.now()-c.t<9e4){(badSrc[id]=badSrc[id]||new Set()).add(c.k);if(c.k==='it')itFail++}delete strCache[id]};
 const pickA=l=>l.slice().sort((a,b)=>Math.abs((a.bitrate||0)-130000)-Math.abs((b.bitrate||0)-130000))[0]; // ~128kbps: mulai cepat, hemat kuota
 const pipedS=(b,id)=>tmo(`${b}/streams/${id}`,5000).then(d=>{const l=(d.audioStreams||[]).filter(x=>x.url);const m=l.filter(x=>/mp4|m4a/i.test((x.mimeType||'')+(x.format||'')));const f=pickA(m.length?m:l);if(!f)throw 0;return f.url});
 const invS=(b,id)=>tmo(`${b}/api/v1/videos/${id}?local=true`,5000).then(d=>{const f=pickA((d.adaptiveFormats||[]).filter(x=>(x.type||'').startsWith('audio/mp4')&&x.url));if(!f)throw 0;return f.url[0]==='/'?b+f.url:f.url});
@@ -527,7 +527,7 @@ function resolveStream(id,light){
       tried.add(k);live++;
       f().then(u=>{if(!done){done=true;clearTimeout(tm);strCache[id]={u,t:Date.now(),k};res(u)}}).catch(()=>{}).then(()=>{live--;check()});
     });
-    const adv=()=>{clearTimeout(tm);if(done||nextT>(light?0:2))return;const i=nextT++;launch(i);if(done)return;if(!light&&!live&&nextT<3){adv();return}if(!light&&nextT<3)tm=setTimeout(adv,i===0?350:900)};
+    const adv=()=>{clearTimeout(tm);if(done||nextT>(light?0:2))return;const i=nextT++;launch(i);if(done)return;if(!light&&!live&&nextT<3){adv();return}if(!light&&nextT<3)tm=setTimeout(adv,i===0?250:700)};
     adv();
     if(light){loaded=true}else loadInst().then(()=>{if(!done&&nextT>=2)launch(itFail>=2?0:1)}).catch(()=>{}).then(()=>{loaded=true;check()});
   });
@@ -542,7 +542,7 @@ function pickNext(){
 // ===== Penyiapan link (prefetch) =====
 // Link audio disiapkan SEBELUM lagu ditekan: lagu berikutnya di antrean, semua lagu yang tampak/dekat di layar,
 // dan lagu yang baru disentuh. Hasilnya tersimpan di strCache, jadi saat diputar tinggal A.src=link tanpa menunggu pencarian.
-const pfFail={},pfQ=[];let pfActive=0;const PF_MAX=3;
+let pfHoldT=0;const pfFail={},pfQ=[];let pfActive=0;const PF_MAX=3;
 const pfOff=()=>{try{return!navigator.onLine||isOff()}catch(e){return!navigator.onLine}};
 function pfCan(id){
   if(!id||!byId(id)||pfOff())return false;
@@ -562,7 +562,7 @@ function pfAdd(id,front){
 let pfWait=0;
 function pfRun(){
   while(pfActive<PF_MAX&&pfQ.length){
-    if(loading&&queue[qi]){if(!pfWait)pfWait=setTimeout(()=>{pfWait=0;pfRun()},700);return}   // lagu yang sedang dimuat didahulukan
+    if((loading&&queue[qi])||Date.now()<pfHoldT){if(!pfWait)pfWait=setTimeout(()=>{pfWait=0;pfRun()},700);return}   // lagu yang sedang dimuat didahulukan
     const id=pfQ.shift();if(!pfCan(id))continue;
     pfActive++;
     getStream(id,false,true).then(()=>{delete pfFail[id]},()=>{const f=pfFail[id]||{n:0};f.n=Math.min(f.n+1,5);f.t=Date.now();pfFail[id]=f}).then(()=>{pfActive--;setTimeout(pfRun,120)});
@@ -592,6 +592,7 @@ function afail(t){if(aeT===t)return;aeT=t;fail()}
 function ytErr(){if(eng!=='y')return;const t=tk;if(fbT!==t){fbT=t;toast('Mencoba jalur audio lain...');playAudio(queue[qi],t,0)}else afail(t)}
 let hintShown=false;
 function fail(){
+  if(holdOld){holdOld=false;clearTimeout(holdT);try{A.pause()}catch(e){}}
   loading=false;paint();
   if(!ytOK){A.pause();toast(hintShown?'Lagu belum bisa dimuat. Coba lagi atau pilih lagu lain.':'Lagu belum bisa dimuat. Untuk hasil paling stabil, buka RO MUSIC lewat alamat https atau localhost (lihat tab Info).');hintShown=true;return}
   if(lastAuto&&errCount<2){errCount++;toast('Lagu ini tidak bisa diputar, lanjut ke berikutnya');const t=tk;setTimeout(()=>{if(tk===t)step(1,true)},900)}
@@ -619,7 +620,7 @@ async function offPlay(id,t,pos){
   }finally{setTimeout(()=>{offBusy=Math.max(0,offBusy-1)},400)}
   return'bad';
 }
-let loopT=0,stallT=0;
+let loopT=0,stallT=0,holdOld=false,holdT=0;   // holdOld: lagu lama masih bunyi sementara link lagu baru dicari
 async function playAudio(id,t,pos){
   if(dlMeta[id]){
     const r=await offPlay(id,t,pos).catch(()=>false);
@@ -629,7 +630,7 @@ async function playAudio(id,t,pos){
   eng='a';resume=pos||0;let force=false;loopT=t;
   try{
     for(let n=0;n<4;n++){
-      try{const u=await getStream(id,force);if(t!==tk)return;pmRes(id);A.src=u;await Promise.race([A.play(),new Promise((_,j)=>setTimeout(()=>j(new Error('timeout')),n===0?9000:n<3?12000:18000))]);return}
+      try{const u=await getStream(id,force);if(t!==tk)return;pmRes(id);holdOld=false;clearTimeout(holdT);A.src=u;await Promise.race([A.play(),new Promise((_,j)=>setTimeout(()=>j(new Error('timeout')),n===0?9000:n<3?12000:18000))]);return}
       catch(e){if(t!==tk)return;if(e&&e.name==='NotAllowedError'){loading=false;paint();toast('Ketuk tombol putar untuk memulai lagu');return}markBad(id);if(n===2)delete badSrc[id];force=true}
     }
   }finally{if(loopT===t)loopT=0}
@@ -640,7 +641,7 @@ A.addEventListener('playing',()=>{pmPlay();loading=false;clearTimeout(stallT);er
 A.addEventListener('pause',paint);
 A.addEventListener('timeupdate',()=>{if(itFail&&A.currentTime>20){const c=strCache[queue[qi]];if(c&&c.k==='it')itFail=0}});
 function stallOn(){
-  if(eng!=='a'||isSil()||A.paused||A.ended)return;
+  if(eng!=='a'||isSil()||A.paused||A.ended||holdOld)return;
   if(!loading&&PM)PM.stall++;
   loading=true;paint();clearTimeout(stallT);
   const id=queue[qi],t=tk;
@@ -652,10 +653,10 @@ function stallOn(){
 }
 A.addEventListener('waiting',stallOn);
 A.addEventListener('stalled',()=>{if(A.readyState<3)stallOn()});
-A.addEventListener('timeupdate',()=>{if(loading&&!A.paused&&A.readyState>=3&&eng==='a'&&!isSil()){loading=false;clearTimeout(stallT);paint()}});
+A.addEventListener('timeupdate',()=>{if(loading&&!holdOld&&!A.paused&&A.readyState>=3&&eng==='a'&&!isSil()){loading=false;clearTimeout(stallT);paint()}});
 const isSil=()=>A.src.indexOf('data:audio/wav')===0;
 let offBusy=0;
-A.addEventListener('ended',()=>{if(eng!=='a'||isSil())return;if(repeat===2){A.currentTime=0;A.play()}else step(1,true)});
+A.addEventListener('ended',()=>{if(eng!=='a'||isSil()||holdOld)return;if(repeat===2){A.currentTime=0;A.play()}else step(1,true)});
 let errRT=0;
 A.addEventListener('error',()=>{if(offBusy||loopT===tk)return;if(eng==='a'&&A.src&&!isSil()){const t=tk,id=queue[qi];if(errRT!==t&&id&&!KV.want&&!/^(blob|data):/.test(A.src)){errRT=t;const p=A.currentTime||0;markBad(id);loading=true;paint();playAudio(id,t,p);return}afail(tk)}});
 function start(auto){
@@ -667,7 +668,10 @@ function start(auto){
   // Audio HTML5 lebih cocok untuk playback latar saat tab Chrome disembunyikan.
   try{if(ytReady)yt.pauseVideo()}catch(e){}
   eng='a';
-  A.pause();
+  const ready=!!(strCache[id]&&Date.now()-strCache[id].t<STREAM_TTL)||!!dlMeta[id];
+  clearTimeout(holdT);pfQ.length=0;pfHoldT=Date.now()+4000;   // prefetch lagu lain mengalah dulu, jaringan dipakai lagu yang baru dipilih
+  if(ready||KV.want||A.paused||A.ended||isSil()||!A.src||A.currentTime<.5){holdOld=false;A.pause()}
+  else{holdOld=true;holdT=setTimeout(()=>{if(holdOld&&tk===t){holdOld=false;try{A.pause()}catch(e){}paint()}},2500)}
   A.muted=false;
   if(KV.want){KV.dirty=1;loading=false}else{KV.dirty=0;playAudio(id,t,0)}   // mode karaoke: audio asli tidak dimuat
   setTimeout(()=>{if(tk===t&&loading&&!playing()){eng==='y'?ytErr():afail(t)}},40000);
@@ -876,7 +880,7 @@ function shuffleQ(){if(queue.length<3&&qi>=0&&queue.length-qi<3){toast('Belum ad
 function clearQ(){queue=qi<0?[]:[queue[qi]];if(qi>=0)qi=0;toast('Antrean dikosongkan');renderQ()}
 let drag=false;const sk=$('#seek');
 setInterval(()=>{
-  if(qi<0)return;const [c,d]=pos();if(!d)return;
+  if(qi<0||holdOld)return;const [c,d]=pos();if(!d)return;
   if(!drag){sk.value=c/d*1000;sk.style.setProperty('--p',c/d*100+'%');$('#cur').textContent=fmt(c)}
   $('#dur').textContent=fmt(d);$('#mprog').style.width=`calc((100% - 36px)*${c/d})`;
   if(eng==='y')paint();
