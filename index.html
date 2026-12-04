@@ -1950,5 +1950,13 @@ function goOnline(){
 addEventListener('offline',()=>goOffline(true));addEventListener('online',goOnline);
 if(!navigator.onLine){setTimeout(()=>goOffline(true),300)}
 try{home()}catch(e){}try{search()}catch(e){}setTimeout(initYT,15000);
-if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol))addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));setTimeout(()=>$('#pop').classList.add('on'),350);
+if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol))addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(async reg=>{
+  let m=await caches.match('/index.html');
+  if(!m&&navigator.onLine){   // cadangan: simpan sendiri dari halaman kalau service worker belum sempat
+    try{if(reg.active)reg.active.postMessage('cache-shell')}catch(e){}
+    try{const r=await fetch('/index.html',{cache:'reload'});if(r.ok){const c=await caches.open('romusic-v3');await c.put('/index.html',new Response(await r.blob(),{status:200,headers:{'Content-Type':'text/html; charset=utf-8'}}));m=true}}catch(e){}
+  }
+  if(m){if(!st.get('ro_swok',false)){st.set('ro_swok',true);toast('Siap dipakai offline')}}
+  else if(navigator.onLine)toast('Belum tersimpan untuk offline. Buka ulang aplikasi saat internet aktif.');
+}).catch(()=>{}));setTimeout(()=>$('#pop').classList.add('on'),350);
 </script></body></html>
